@@ -1,4 +1,7 @@
 *.log
 *.idx
 *.json
+*.o
 convert_logs
+output
+build

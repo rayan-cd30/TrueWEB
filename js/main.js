@@ -185,20 +185,103 @@ function renderVirtual() {
 const detailPanel = document.getElementById('detail-panel');
 const detailOverlay = document.getElementById('detail-overlay');
 const detailBody = document.getElementById('detail-body');
+// Groupes et formatage pour le panneau détail
+const FIELD_GROUPS = [
+    { label: 'Horodatage',   keys: ['date','time','tz','eventtime','timestamp'] },
+    { label: 'Identification', keys: ['logid','type','subtype','level','devname','devid','vd'] },
+    { label: 'Source',        keys: ['srcip','srcname','srcport','srcintf','srcmac','srccountry','srchwvendor','devtype','osname','srcswversion'] },
+    { label: 'Destination',   keys: ['dstip','dstport','dstintf','dstcountry','dstinetsvc'] },
+    { label: 'Politique',     keys: ['action','service','policyid','policyname','proto','sessionid'] },
+    { label: 'Utilisateur',   keys: ['user','authserver'] },
+    { label: 'Application',   keys: ['app','appid','appcat','apprisk','hostname','msg'] },
+    { label: 'Trafic',        keys: ['duration','sentbyte','rcvdbyte','sentpkt','rcvdpkt'] },
+];
+
+function formatValue(key, val) {
+    if (val === undefined || val === null || val === '' || val === 0 || val === '0') return null;
+
+    // timestamp numérique → date lisible
+    if (key === 'timestamp' && !isNaN(Number(val))) {
+        const t = Number(val) * 1000;
+        try {
+            const d = new Date(t);
+            return d.toLocaleString();
+        } catch (e) {
+            return String(val);
+        }
+    }
+
+    // Octets → lisible
+    if (key === 'sentbyte' || key === 'rcvdbyte') {
+        const n = parseInt(val);
+        if (isNaN(n)) return val;
+        if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+        if (n >= 1024)    return (n / 1024).toFixed(1) + ' KB';
+        return n + ' B';
+    }
+    // Durée → secondes
+    if (key === 'duration') return String(val) + ' s';
+    // Proto → nom
+    if (key === 'proto') {
+        const protos = { 6: 'TCP', 17: 'UDP', 1: 'ICMP', 47: 'GRE', 50: 'ESP' };
+        return protos[val] ? `${val} (${protos[val]})` : val;
+    }
+    // eventtime → tronquer
+    if (key === 'eventtime') return String(val).substring(0, 16) + '…';
+
+    return val;
+}
 
 function openDetail(entry) {
     detailBody.innerHTML = '';
     const frag = document.createDocumentFragment();
 
-    for (const [key, val] of Object.entries(entry)) {
-        if (val === '' || val === null || val === undefined || val === 0) continue;
-        const row = document.createElement('div');
-        row.className = 'detail-row';
-        row.innerHTML = `
-            <span class="detail-key">${key}</span>
-            <span class="detail-val">${val}</span>
-        `;
-        frag.appendChild(row);
+    // Header résumé
+    const titleDiv = document.createElement('div');
+    titleDiv.className = 'detail-entry-title';
+    titleDiv.innerHTML = `
+        <span class="det-host">${entry.srcname || entry.srcip || '—'}</span>
+        <span class="det-arrow">→</span>
+        <span class="det-host">${entry.dstinetsvc || entry.hostname || entry.dstip || '—'}</span>
+        <span class="det-action ${(entry.action||'').replace('-','-')}">${entry.action || ''}</span>
+    `;
+    frag.appendChild(titleDiv);
+
+    for (const group of FIELD_GROUPS) {
+        const rows = [];
+        for (const key of group.keys) {
+            const formatted = formatValue(key, entry[key]);
+            if (formatted === null) continue;
+            rows.push({ key, val: formatted });
+        }
+        if (rows.length === 0) continue;
+
+        const section = document.createElement('div');
+        section.className = 'detail-section';
+
+        const title = document.createElement('div');
+        title.className = 'detail-section-title';
+        title.textContent = group.label;
+        section.appendChild(title);
+
+        const grid = document.createElement('div');
+        grid.className = 'detail-grid';
+
+        rows.forEach((r, idx) => {
+            const row = document.createElement('div');
+            // Si c'est le dernier élément et que le total est impair → pleine largeur
+            const isLast = idx === rows.length - 1;
+            const isOdd  = rows.length % 2 !== 0;
+            row.className = 'detail-row' + (isLast && isOdd ? ' full-width' : '');
+            row.innerHTML = `
+                <span class="detail-key">${r.key}</span>
+                <span class="detail-val">${r.val}</span>
+            `;
+            grid.appendChild(row);
+        });
+
+        section.appendChild(grid);
+        frag.appendChild(section);
     }
 
     detailBody.appendChild(frag);

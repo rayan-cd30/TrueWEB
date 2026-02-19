@@ -157,48 +157,48 @@ h2::before {
     display: none;
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.25);
+    background: rgba(0, 0, 0, 0.3);
     z-index: 200;
+    backdrop-filter: blur(2px);
 }
+
+.detail-overlay.open { display: block; }
 
 .detail-panel {
     position: fixed;
     top: 0;
     right: 0;
-    width: 420px;
+    width: 480px;
     height: 100vh;
-    background: var(--bg-surface);
+    background: var(--bg);
     border-left: 1px solid var(--border);
     z-index: 201;
     display: flex;
     flex-direction: column;
     transform: translateX(100%);
-    transition: transform 0.2s ease;
-    box-shadow: -4px 0 24px rgba(0, 0, 0, 0.08);
+    transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.1);
 }
 
-.detail-panel.open {
-    transform: translateX(0);
-}
-
-.detail-overlay.open {
-    display: block;
-}
+.detail-panel.open { transform: translateX(0); }
 
 .detail-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 16px 20px;
+    padding: 14px 20px;
     border-bottom: 2px solid var(--primary);
+    background: var(--bg-surface);
+    flex-shrink: 0;
 }
 
 .detail-title {
     font-family: var(--font-mono);
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 11px;
+    font-weight: 700;
     color: var(--secondary);
-    letter-spacing: 0.08em;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
 }
 
 #detail-close {
@@ -206,9 +206,11 @@ h2::before {
     border: none;
     cursor: pointer;
     color: var(--text-muted);
-    font-size: 16px;
+    font-size: 18px;
+    line-height: 1;
     padding: 2px 6px;
     border-radius: 4px;
+    transition: all 0.1s;
 }
 
 #detail-close:hover {
@@ -219,24 +221,106 @@ h2::before {
 .detail-body {
     flex: 1;
     overflow-y: auto;
-    padding: 16px 20px;
+    padding: 16px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
 }
+
+/* Titre résumé en haut */
+.detail-entry-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 14px;
+    background: var(--bg-surface);
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    flex-wrap: wrap;
+}
+
+.det-host {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.det-arrow { color: var(--text-muted); font-size: 16px; }
+
+.det-action {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 10px;
+    border-radius: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.det-action.accept     { background: #d1fae5; color: #065f46; }
+.det-action.pass       { background: #d1fae5; color: #065f46; }
+.det-action.passthrough{ background: #dbeafe; color: #1e40af; }
+.det-action.close      { background: #fee2e2; color: #991b1b; }
+.det-action.deny       { background: #fee2e2; color: #991b1b; }
+.det-action.client-rst { background: #fef3c7; color: #92400e; }
+
+/* Sections groupées */
+.detail-section {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    /* Use the panel's global scrollbar instead of per-section scrolling so sections
+       can expand and show more content. */
+    max-height: none;
+    overflow: visible;
+}
+
+.detail-section-title {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--secondary);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    padding: 7px 12px;
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border);
+}
+
+/* Grille 2 colonnes à l'intérieur de chaque section */
+.detail-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0;
+}
+
+/* Ensure grid can shrink inside a scrolling container */
+.detail-grid { min-height: 0; }
 
 .detail-row {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 8px 10px;
-    border-radius: 6px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
+    gap: 4px;
+    min-width: 0;
+    min-height: 44px; /* give cells more vertical space */
 }
 
-.detail-row:hover {
-    border-color: var(--primary);
+/* Dernière ligne : pas de border-bottom */
+.detail-row:nth-last-child(-n+2) { border-bottom: none; }
+/* Colonne droite : pas de border-right */
+.detail-row:nth-child(even)      { border-right: none; }
+/* Si nombre impair, la dernière case prend 2 colonnes */
+.detail-row.full-width {
+    grid-column: 1 / -1;
+    border-right: none;
+    border-bottom: none;
 }
 
 .detail-key {
@@ -250,14 +334,11 @@ h2::before {
 
 .detail-val {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 500;
     color: var(--text);
-    word-break: break-all;
-}
-
-.detail-val:empty::after {
-    content: '—';
-    color: var(--text-muted);
+    word-break: break-word;
+    white-space: pre-wrap;
 }
 
 .search-container::before {
@@ -394,15 +475,6 @@ h2::before {
 
 .table-wrapper::-webkit-scrollbar-thumb:hover {
     background: var(--text-dim);
-}
-
-/* drag cursor while dragging the table */
-.table-wrapper {
-    cursor: grab;
-}
-
-.table-wrapper.dragging {
-    cursor: grabbing;
 }
 
 /* ── Table ──────────────────────────────────────────────── */
