@@ -1,126 +1,128 @@
-const tbody = document.getElementById('tbody');
+const tbody       = document.getElementById('tbody');
 const searchInput = document.getElementById('search');
-const status = document.getElementById('status');
-const pagination = document.getElementById('pagination');
+const status      = document.getElementById('status');
+const pagination  = document.getElementById('pagination');
 
 const ROW_HEIGHT = 22;
-const PAGE_SIZE = 100;
+const PAGE_SIZE  = 100;
 
-let rowsCache = [];
-let totalLoaded = 0;
-let queryStr = '';
-let loading = false;
-let controller = null;
-let currentPage = 0; // page de pagination (chaque page = PAGE_SIZE résultats)
-let lastStartIndex = -1; // éviter les re-renders inutiles
+let queryStr    = '';
+let loading     = false;
+let currentPage = 0;
+let controller  = null;
 
-// Render léger pendant le stream — juste append sans reconstruire tout le DOM
-function appendStreamRows(from) {
-    const pageOffset = currentPage * PAGE_SIZE;
-    const frag = document.createDocumentFragment();
+// Cache des pages : { pageNum: { rows, hasNext } }
+let pageCache   = {};
+let prefetching = new Set();
 
-    for (let i = from; i < rowsCache.length; i++) {
-        const entry = rowsCache[i];
-        const tr = document.createElement('tr');
-        tr.style.height = `${ROW_HEIGHT}px`;
-        tr.dataset.idx = i;
-        tr.innerHTML = `
-            <td>${pageOffset + i + 1}</td>
-            <td>${entry.date || ''}</td>
-            <td>${entry.time || ''}</td>
-            <td>${entry.srcip || ''}</td>
-            <td>${entry.srcname || ''}</td>
-            <td>${entry.dstip || ''}</td>
-            <td>${entry.service || ''}</td>
-            <td>${entry.action || ''}</td>
-        `;
-        tr.addEventListener('click', () => openDetail(rowsCache[i]));
-        frag.appendChild(tr);
-    }
-
-    // Retirer l'ancien spacer bas s'il existe
-    const lastRow = tbody.lastElementChild;
-    if (lastRow && lastRow.dataset.spacer === 'bottom') tbody.removeChild(lastRow);
-
-    tbody.appendChild(frag);
-
-    // Remettre un spacer bas vide pour stabiliser la scrollbar
-    const spacer = document.createElement('tr');
-    spacer.dataset.spacer = 'bottom';
-    spacer.style.height = '0px';
-    spacer.innerHTML = '<td colspan="8"></td>';
-    tbody.appendChild(spacer);
-}
-
-async function loadRows(start = 0) {
-    if (loading) return;
-    if (controller) controller.abort();
-    controller = new AbortController();
-    loading = true;
-    lastStartIndex = -1;
-
-    if (start === 0) {
-        rowsCache = [];
-        totalLoaded = 0;
-        tbody.innerHTML = '';
-        document.querySelector('.table-wrapper').scrollTop = 0;
-    }
-
-    status.textContent = 'Chargement...';
+/* ─── Fetch une page depuis le serveur ───────────────────────────────────── */
+async function fetchPage(page, signal) {
+    const rows  = [];
+    const start = page * PAGE_SIZE;
 
     const body = new FormData();
     body.append('query', queryStr);
     body.append('start', start);
     body.append('limit', PAGE_SIZE);
 
-    try {
-        const res = await fetch('api/search.php', {
-            method: 'POST',
-            body,
-            signal: controller.signal
-        });
+    const res = await fetch('api/search.php', { method: 'POST', body, signal });
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let lastAppend = 0; // index à partir duquel append les nouvelles lignes
+    const reader  = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer    = '';
 
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
 
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop();
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
 
-            for (const line of lines) {
-                if (!line.trim()) continue;
-                let msg;
-                try { msg = JSON.parse(line); } catch { continue; }
-
-                if (msg.type === 'row') {
-                    rowsCache.push(msg.data);
-                    totalLoaded++;
-
-                    // Append toutes les 20 lignes sans toucher au scroll
-                    if (totalLoaded % 20 === 0) {
-                        appendStreamRows(lastAppend);
-                        lastAppend = totalLoaded;
-                        status.textContent = `Chargement... ${totalLoaded} ligne(s)`;
-                    }
-
-                } else if (msg.type === 'done') {
-                    // Append le reste
-                    appendStreamRows(lastAppend);
-                    // Maintenant on bascule sur le virtual scroll propre
-                    lastStartIndex = -1;
-                    renderVirtual();
-                    renderPagination(msg.start, msg.sent);
-                    status.textContent = `${totalLoaded} ligne(s) — page ${currentPage + 1}`;
-                }
-            }
+        for (const line of lines) {
+            if (!line.trim()) continue;
+            let msg;
+            try { msg = JSON.parse(line); } catch { continue; }
+            if (msg.type === 'row') rows.push(msg.data);
         }
+    }
 
+    return { rows, hasNext: rows.length >= PAGE_SIZE };
+}
+
+/* ─── Prefetch silencieux de la page suivante ────────────────────────────── */
+async function prefetchPage(page) {
+    if (pageCache[page] !== undefined) return;
+    if (prefetching.has(page)) return;
+    prefetching.add(page);
+    try {
+        const result = await fetchPage(page, null);
+        pageCache[page] = result;
+    } catch (e) {
+        // silencieux
+    } finally {
+        prefetching.delete(page);
+    }
+}
+
+/* ─── Afficher une page depuis le cache ──────────────────────────────────── */
+function renderPage(page) {
+    const cached = pageCache[page];
+    if (!cached) return;
+
+    const { rows, hasNext } = cached;
+    const pageOffset = page * PAGE_SIZE;
+
+    tbody.innerHTML = '';
+    document.querySelector('.table-wrapper').scrollTop = 0;
+
+    const frag = document.createDocumentFragment();
+    rows.forEach((entry, i) => {
+        const tr = document.createElement('tr');
+        tr.style.height = `${ROW_HEIGHT}px`;
+        tr.innerHTML = `
+            <td>${pageOffset + i + 1}</td>
+            <td>${entry.date    || ''}</td>
+            <td>${entry.time    || ''}</td>
+            <td>${entry.srcip   || ''}</td>
+            <td>${entry.srcname || ''}</td>
+            <td>${entry.dstip   || ''}</td>
+            <td>${entry.service || ''}</td>
+            <td>${entry.action  || ''}</td>
+        `;
+        tr.addEventListener('click', () => openDetail(entry));
+        frag.appendChild(tr);
+    });
+    tbody.appendChild(frag);
+
+    status.textContent = `${rows.length} ligne(s) — page ${page + 1}`;
+    renderPagination(page, hasNext);
+
+    // Prefetch la page suivante en arrière-plan
+    if (hasNext) prefetchPage(page + 1);
+}
+
+/* ─── Aller à une page (cache ou fetch) ──────────────────────────────────── */
+async function goToPage(page) {
+    if (loading) return;
+    currentPage = page;
+
+    // Déjà en cache → instantané
+    if (pageCache[page] !== undefined) {
+        renderPage(page);
+        return;
+    }
+
+    if (controller) controller.abort();
+    controller = new AbortController();
+    loading    = true;
+    status.textContent = 'Chargement...';
+    tbody.innerHTML    = '';
+
+    try {
+        const result = await fetchPage(page, controller.signal);
+        pageCache[page] = result;
+        renderPage(page);
     } catch (e) {
         if (e.name !== 'AbortError') status.textContent = 'Erreur réseau';
     } finally {
@@ -128,107 +130,76 @@ async function loadRows(start = 0) {
     }
 }
 
-function renderVirtual() {
-    const tableWrap = document.querySelector('.table-wrapper');
-    const scrollTop = tableWrap.scrollTop;
-    const startIndex = Math.floor(scrollTop / ROW_HEIGHT);
-    const visibleRows = Math.ceil(tableWrap.clientHeight / ROW_HEIGHT) + 10;
-    const endIndex = Math.min(startIndex + visibleRows, rowsCache.length);
+/* ─── Pagination ─────────────────────────────────────────────────────────── */
+function renderPagination(page, hasNext) {
+    pagination.innerHTML = '';
 
-    // Ne re-render que si la fenêtre visible a changé
-    if (startIndex === lastStartIndex) return;
-    lastStartIndex = startIndex;
-
-    const frag = document.createDocumentFragment();
-
-    // Spacer haut
-    if (startIndex > 0) {
-        const topSpacer = document.createElement('tr');
-        topSpacer.style.height = `${startIndex * ROW_HEIGHT}px`;
-        topSpacer.innerHTML = `<td colspan="8"></td>`;
-        frag.appendChild(topSpacer);
+    if (page > 0) {
+        const prev = document.createElement('button');
+        prev.textContent = '← Précédent';
+        prev.onclick = () => goToPage(page - 1);
+        pagination.appendChild(prev);
     }
 
-    // Lignes visibles
-    const pageOffset = currentPage * PAGE_SIZE;
-    for (let i = startIndex; i < endIndex; i++) {
-        const entry = rowsCache[i];
-        const tr = document.createElement('tr');
-        tr.style.height = `${ROW_HEIGHT}px`;
-        tr.innerHTML = `
-            <td>${pageOffset + i + 1}</td>
-            <td>${entry.date || ''}</td>
-            <td>${entry.time || ''}</td>
-            <td>${entry.srcip || ''}</td>
-            <td>${entry.srcname || ''}</td>
-            <td>${entry.dstip || ''}</td>
-            <td>${entry.service || ''}</td>
-            <td>${entry.action || ''}</td>
-        `;
-        tr.addEventListener('click', () => openDetail(rowsCache[i]));
+    const info = document.createElement('span');
+    info.textContent = `Page ${page + 1}`;
+    pagination.appendChild(info);
 
-        frag.appendChild(tr);
+    if (hasNext) {
+        const next = document.createElement('button');
+        next.textContent = 'Suivant →';
+        next.onclick = () => goToPage(page + 1);
+        pagination.appendChild(next);
     }
-
-    // Spacer bas — toujours présent
-    const remaining = rowsCache.length - endIndex;
-    const bottomSpacer = document.createElement('tr');
-    bottomSpacer.style.height = `${Math.max(0, remaining) * ROW_HEIGHT}px`;
-    bottomSpacer.innerHTML = '<td colspan="8"></td>';
-    frag.appendChild(bottomSpacer);
-
-    tbody.innerHTML = '';
-    tbody.appendChild(frag);
 }
-// ── Detail panel ─────────────────────────────────────────────────────────────
 
-const detailPanel = document.getElementById('detail-panel');
+/* ─── Recherche ──────────────────────────────────────────────────────────── */
+let debounceTimer = null;
+searchInput.addEventListener('input', () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+        queryStr    = searchInput.value.trim();
+        pageCache   = {};
+        prefetching = new Set();
+        currentPage = 0;
+        goToPage(0);
+    }, 300);
+});
+
+/* ─── Detail panel ───────────────────────────────────────────────────────── */
+const detailPanel   = document.getElementById('detail-panel');
 const detailOverlay = document.getElementById('detail-overlay');
-const detailBody = document.getElementById('detail-body');
-// Groupes et formatage pour le panneau détail
+const detailBody    = document.getElementById('detail-body');
+
 const FIELD_GROUPS = [
-    { label: 'Horodatage',   keys: ['date','time','tz','eventtime','timestamp'] },
+    { label: 'Horodatage',     keys: ['syslog_time','date','time','tz','eventtime','timestamp'] },
     { label: 'Identification', keys: ['logid','type','subtype','level','devname','devid','vd'] },
-    { label: 'Source',        keys: ['srcip','srcname','srcport','srcintf','srcmac','srccountry','srchwvendor','devtype','osname','srcswversion'] },
-    { label: 'Destination',   keys: ['dstip','dstport','dstintf','dstcountry','dstinetsvc'] },
-    { label: 'Politique',     keys: ['action','service','policyid','policyname','proto','sessionid'] },
-    { label: 'Utilisateur',   keys: ['user','authserver'] },
-    { label: 'Application',   keys: ['app','appid','appcat','apprisk','hostname','msg'] },
-    { label: 'Trafic',        keys: ['duration','sentbyte','rcvdbyte','sentpkt','rcvdpkt'] },
+    { label: 'Source',         keys: ['srcip','srcname','srcport','srcintf','srcmac','srccountry','srchwvendor','devtype','osname','srcswversion'] },
+    { label: 'Destination',    keys: ['dstip','dstport','dstintf','dstcountry','dstinetsvc','dstregion','dstcity','dstreputation'] },
+    { label: 'Politique',      keys: ['action','service','policyid','policyname','policytype','poluuid','proto','sessionid','trandisp'] },
+    { label: 'Utilisateur',    keys: ['user','authserver'] },
+    { label: 'Application',    keys: ['app','appid','appcat','apprisk','applist','hostname','msg'] },
+    { label: 'Trafic',         keys: ['duration','sentbyte','rcvdbyte','sentpkt','rcvdpkt','sentdelta','rcvddelta'] },
 ];
 
 function formatValue(key, val) {
     if (val === undefined || val === null || val === '' || val === 0 || val === '0') return null;
-
-    // timestamp numérique → date lisible
     if (key === 'timestamp' && !isNaN(Number(val))) {
-        const t = Number(val) * 1000;
-        try {
-            const d = new Date(t);
-            return d.toLocaleString();
-        } catch (e) {
-            return String(val);
-        }
+        try { return new Date(Number(val) * 1000).toLocaleString(); } catch { return String(val); }
     }
-
-    // Octets → lisible
-    if (key === 'sentbyte' || key === 'rcvdbyte') {
+    if (['sentbyte','rcvdbyte','sentdelta','rcvddelta'].includes(key)) {
         const n = parseInt(val);
         if (isNaN(n)) return val;
         if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
         if (n >= 1024)    return (n / 1024).toFixed(1) + ' KB';
         return n + ' B';
     }
-    // Durée → secondes
     if (key === 'duration') return String(val) + ' s';
-    // Proto → nom
     if (key === 'proto') {
         const protos = { 6: 'TCP', 17: 'UDP', 1: 'ICMP', 47: 'GRE', 50: 'ESP' };
         return protos[val] ? `${val} (${protos[val]})` : val;
     }
-    // eventtime → tronquer
     if (key === 'eventtime') return String(val).substring(0, 16) + '…';
-
     return val;
 }
 
@@ -236,14 +207,13 @@ function openDetail(entry) {
     detailBody.innerHTML = '';
     const frag = document.createDocumentFragment();
 
-    // Header résumé
     const titleDiv = document.createElement('div');
     titleDiv.className = 'detail-entry-title';
     titleDiv.innerHTML = `
         <span class="det-host">${entry.srcname || entry.srcip || '—'}</span>
         <span class="det-arrow">→</span>
         <span class="det-host">${entry.dstinetsvc || entry.hostname || entry.dstip || '—'}</span>
-        <span class="det-action ${(entry.action||'').replace('-','-')}">${entry.action || ''}</span>
+        <span class="det-action">${entry.action || ''}</span>
     `;
     frag.appendChild(titleDiv);
 
@@ -268,10 +238,9 @@ function openDetail(entry) {
         grid.className = 'detail-grid';
 
         rows.forEach((r, idx) => {
-            const row = document.createElement('div');
-            // Si c'est le dernier élément et que le total est impair → pleine largeur
             const isLast = idx === rows.length - 1;
             const isOdd  = rows.length % 2 !== 0;
+            const row    = document.createElement('div');
             row.className = 'detail-row' + (isLast && isOdd ? ' full-width' : '');
             row.innerHTML = `
                 <span class="detail-key">${r.key}</span>
@@ -296,53 +265,9 @@ function closeDetail() {
 
 document.getElementById('detail-close').addEventListener('click', closeDetail);
 detailOverlay.addEventListener('click', closeDetail);
-
-
-function renderPagination(start, sent) {
-    pagination.innerHTML = '';
-
-    if (currentPage > 0) {
-        const prev = document.createElement('button');
-        prev.textContent = '← Précédent';
-        prev.onclick = async () => {
-            if (loading) return; // bloquer si déjà en cours
-            currentPage--;
-            lastStartIndex = -1;
-            await loadRows(currentPage * PAGE_SIZE);
-        };
-        pagination.appendChild(prev);
-    }
-
-    const info = document.createElement('span');
-    info.textContent = `Page ${currentPage + 1}`;
-    pagination.appendChild(info);
-
-    if (sent >= PAGE_SIZE) {
-        const next = document.createElement('button');
-        next.textContent = 'Suivant →';
-        next.onclick = async () => {
-            if (loading) return; // bloquer si déjà en cours
-            currentPage++;
-            lastStartIndex = -1;
-            await loadRows(currentPage * PAGE_SIZE);
-        };
-        pagination.appendChild(next);
-    }
-}
-
-
-// Recherche — fix input vide
-let debounceTimer = null;
-searchInput.addEventListener('input', () => {
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-        currentPage = 0;
-        queryStr = searchInput.value.trim(); // vide = rechargement normal sans filtre
-        loadRows(0);
-    }, 300);
+document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeDetail();
 });
 
-// Scroll virtuel uniquement pour re-render, plus de chargement auto
-document.querySelector('.table-wrapper').addEventListener('scroll', renderVirtual);
-
-loadRows(0);
+/* ─── Init ───────────────────────────────────────────────────────────────── */
+goToPage(0);

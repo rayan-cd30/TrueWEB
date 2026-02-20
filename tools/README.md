@@ -18,3 +18,43 @@ C:\Users\user\dev\TrueWEB\output>dir
                2 Rép(s)  78 511 558 656 octets libres
 
 C:\Users\user\dev\TrueWEB\output>
+
+---
+
+# Le fichier idx sortie
+
+Le .idx est un index binaire qui permet d'accéder directement à n'importe quelle entrée du .json sans le scanner entièrement.
+
+Chaque entrée dans le .idx fait 12 octets :
+
+[ offset: uint64 (8 bytes) ][ longueur: uint32 (4 bytes) ]
+
+# Exemple dans un tableau
+
+.idx                          .json
+┌─────────────────────┐       ┌─────────────────────────────┐
+│ entrée 0            │       │ offset 0                    │
+│  offset=0           │──────▶│ {"date":"2024-01-15", ...}  │
+│  len=312            │       ├─────────────────────────────┤
+├─────────────────────┤       │ offset 312                  │
+│ entrée 1            │──────▶│ {"date":"2024-01-15", ...}  │
+│  offset=312         │       ├─────────────────────────────┤
+│  len=287            │       │ ...                         │
+├─────────────────────┤       │                             │
+│ entrée 500 000      │──────▶│ offset 157,842,300          │
+│  offset=157842300   │       │ {"date":"2024-01-15", ...}  │
+│  len=301            │       └─────────────────────────────┘
+└─────────────────────┘
+
+# Exemple en python pour lire une ligne N
+
+# Python
+import struct
+
+with open("output.idx", "rb") as idx:
+    idx.seek(N * 12)
+    offset, length = struct.unpack("<QI", idx.read(12))
+
+with open("output.json", "rb") as json:
+    json.seek(offset)
+    line = json.read(length)

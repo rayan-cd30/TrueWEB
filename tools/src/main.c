@@ -35,6 +35,9 @@ int main(int argc, char *argv[])
         .start_clock     = (double)clock(),
     };
 
+    /* header une seule fois */
+    cfg.helpers->print_header(argc - 1, cfg.total_size);
+
     Manifest manifest;
     manifest_init(&manifest);
 
@@ -46,24 +49,19 @@ int main(int argc, char *argv[])
 
         if (result.ok) {
             total_entries += result.entries;
-            /* on ajoute au manifest seulement si plusieurs fichiers,
-               ou toujours — au choix. Ici on ajoute toujours. */
-            manifest_add(&manifest,
-                         result.source,
-                         result.json,
-                         result.idx,
-                         result.entries);
+            manifest_add(&manifest, result.source, result.json,
+                         result.idx, result.entries);
         }
     }
 
-    cfg.helpers->print_progress(total_processed, cfg.total_size, cfg.start_clock);
-    printf("\nConversion JSON terminée ! %llu entrées\n",
-           (unsigned long long)total_entries);
-
-    /* écrire le manifest uniquement si plusieurs fichiers traités */
     if (manifest.count > 1)
         manifest_write(&manifest, OUTDIR);
 
     manifest_free(&manifest);
+
+    printf("\n" "\x1b[1m" "Done." "\x1b[0m"
+           " %llu entries parsed.\n\n",
+           (unsigned long long)total_entries);
+
     return 0;
 }

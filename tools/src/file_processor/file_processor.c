@@ -1,5 +1,5 @@
 #include "file_processor.h"
-#include "log_record.h"
+#include "line_parser.h"
 #include "json_writer.h"
 
 #include <stdio.h>
@@ -7,7 +7,8 @@
 #include <string.h>
 #include <errno.h>
 
-/* ─── Taille totale de tous les fichiers sources ────────────────────────── */
+#define MAX_LINE 65536
+
 uint64_t compute_total_size(int argc, char *argv[])
 {
     uint64_t total = 0;
@@ -21,28 +22,44 @@ uint64_t compute_total_size(int argc, char *argv[])
     return total;
 }
 
-/* ─── Traitement d'un fichier ────────────────────────────────────────────── */
 void process_file(const char *path, ProcessorConfig *cfg, FileResult *result)
 {
     result->ok      = 0;
     result->entries = 0;
 
-    /* --- ouvrir le fichier source --- */
     FILE *in = fopen(path, "r");
     if (!in) {
-        fprintf(stderr, "Skip (open failed): %s — %s\n", path, strerror(errno));
+        fprintf(stderr, "Skip: %s — %s\n", path, strerror(errno));
         return;
     }
 
-    /* --- basename portable --- */
-    const char *base = path;
-    for (const char *p = path; *p; p++)
-        if (*p == '/' || *p == '\\') base = p + 1;
+    fseek(in, 0, SEEK_END);
+    uint64_t file_total = (uint64_t)ftell(in);
+    fseek(in, 0, SEEK_SET);
 
-    /* --- construire les chemins de sortie --- */
-    snprintf(result->source, sizeof(result->source), "%s", base);
-    snprintf(result->json,   sizeof(result->json),   "%s/%s.json", cfg->outdir, base);
-    snprintf(result->idx,    sizeof(result->idx),    "%s/%s.idx",  cfg->outdir, base);
+    /* basename + parent pour éviter les collisions */
+    const char *base         = path;
+    const char *parent_start = NULL;
+    const char *parent_end   = NULL;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            parent_start = parent_end ? parent_end + 1 : NULL;
+            parent_end   = p;
+            base         = p + 1;
+        }
+    }
+
+    char unique_name[512];
+    if (parent_start && parent_end) {
+        size_t plen = (size_t)(parent_end - parent_start);
+        snprintf(unique_name, sizeof(unique_name), "%.*s_%s", (int)plen, parent_start, base);
+    } else {
+        snprintf(unique_name, sizeof(unique_name), "%s", base);
+    }
+
+    snprintf(result->source, sizeof(result->source), "%s", unique_name);
+    snprintf(result->json,   sizeof(result->json),   "%s/%s.json", cfg->outdir, unique_name);
+    snprintf(result->idx,    sizeof(result->idx),    "%s/%s.idx",  cfg->outdir, unique_name);
 
     FILE *bin = fopen(result->json, "wb");
     FILE *idx = fopen(result->idx,  "wb");
@@ -53,73 +70,102 @@ void process_file(const char *path, ProcessorConfig *cfg, FileResult *result)
         fclose(in);
         return;
     }
-    printf("\nFichier: %s -> %s / %s\n", path, result->json, result->idx);
 
-    /* --- allouer les buffers --- */
     char *read_buf = malloc(cfg->block_size);
     char *out_buf  = malloc(cfg->out_buf_size);
-    if (!read_buf || !out_buf) {
-        perror("malloc (process_file)");
-        free(read_buf); free(out_buf);
+    char *leftover = malloc(MAX_LINE);
+    char *json_tmp = malloc(MAX_LINE * 2); /* buffer JSON par ligne */
+    if (!read_buf || !out_buf || !leftover || !json_tmp) {
+        perror("malloc");
+        free(read_buf); free(out_buf); free(leftover); free(json_tmp);
         fclose(bin); fclose(idx); fclose(in);
         return;
     }
+    size_t leftover_len = 0;
 
-    /* --- initialiser le writer --- */
     JsonWriter writer;
     json_writer_init(&writer, bin, idx, out_buf, cfg->out_buf_size);
 
-    /* --- boucle de lecture par blocs --- */
     size_t   bytes_read;
     uint64_t progress_counter = 0;
+    uint64_t file_processed   = 0;
 
     while ((bytes_read = fread(read_buf, 1, cfg->block_size, in)) > 0) {
 
         size_t pos = 0;
 
         for (size_t i = 0; i < bytes_read; i++) {
+            if (read_buf[i] != '\n') continue;
 
-            if (read_buf[i] != '\n' && i != bytes_read - 1)
-                continue;
+            size_t frag_len  = i - pos;
+            size_t total_len = leftover_len + frag_len;
+            if (total_len >= MAX_LINE) total_len = MAX_LINE - 1;
 
-            size_t linelen = i - pos + 1;
-            if (linelen > 65536) linelen = 65536;
+            char line[MAX_LINE];
+            if (leftover_len > 0)
+                memcpy(line, leftover, leftover_len);
+            memcpy(line + leftover_len, &read_buf[pos], total_len - leftover_len);
+            line[total_len] = '\0';
+            leftover_len = 0;
 
-            char line[65536];
-            memcpy(line, &read_buf[pos], linelen);
-            line[linelen - 1] = '\0';
+            if (total_len > 0) {
+                ParsedLine pl;
+                line_parse(line, &pl);
+                if (pl.count > 0) {
+                    int n = line_to_json(&pl, cfg->helpers, json_tmp, MAX_LINE * 2);
+                    if (n > 0)
+                        json_writer_raw(&writer, json_tmp, (size_t)n);
+                }
+            }
             pos = i + 1;
-
-            LogRecord        raw;
-            LogRecordEscaped esc;
-
-            log_record_parse (cfg->helpers, line, &raw);
-            log_record_escape(cfg->helpers, &raw,  &esc);
-            json_writer_append(&writer, &esc);
         }
 
+        /* résidu fin de bloc */
+        if (pos < bytes_read) {
+            size_t rem = bytes_read - pos;
+            if (leftover_len + rem < MAX_LINE) {
+                memcpy(leftover + leftover_len, &read_buf[pos], rem);
+                leftover_len += rem;
+            }
+        }
+
+        file_processed        += bytes_read;
         progress_counter      += bytes_read;
         *cfg->total_processed += bytes_read;
 
         if (progress_counter >= 10ULL * 1024 * 1024) {
             cfg->helpers->print_progress(
-                *cfg->total_processed,
-                cfg->total_size,
-                cfg->start_clock
+                *cfg->total_processed, cfg->total_size,
+                cfg->start_clock, base,
+                file_processed, file_total
             );
-            fflush(bin);
-            fflush(idx);
+            fflush(bin); fflush(idx);
             progress_counter = 0;
         }
     }
+
+    /* dernier résidu */
+    if (leftover_len > 0) {
+        leftover[leftover_len] = '\0';
+        ParsedLine pl;
+        line_parse(leftover, &pl);
+        if (pl.count > 0) {
+            int n = line_to_json(&pl, cfg->helpers, json_tmp, MAX_LINE * 2);
+            if (n > 0)
+                json_writer_raw(&writer, json_tmp, (size_t)n);
+        }
+    }
+
+    cfg->helpers->print_progress(
+        *cfg->total_processed, cfg->total_size,
+        cfg->start_clock, base, file_total, file_total
+    );
 
     json_writer_flush(&writer);
     fflush(bin); fflush(idx);
     fclose(bin); fclose(idx);
     fclose(in);
-
-    free(read_buf);
-    free(out_buf);
+    free(read_buf); free(out_buf); free(leftover); free(json_tmp);
 
     result->entries = writer.entries;
     result->ok      = 1;

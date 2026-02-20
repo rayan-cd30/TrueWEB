@@ -4,7 +4,7 @@ TARGET   = log_parser
 BUILDDIR = build
 
 SRCS = src/main.c \
-       src/log_record/log_record.c \
+       src/line_parser/line_parser.c \
        src/json_writer/json_writer.c \
        src/file_processor/file_processor.c \
        src/manifest/manifest.c \
